@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Gate for bloodpact: synthetic fixtures only, no real data."""
-import hashlib, json, os, subprocess, sys, tempfile
+import hashlib, json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -91,6 +91,102 @@ with tempfile.TemporaryDirectory() as td:
     (d / "trunc.json").write_text((d / "ma.json").read_text()[:40])
     r = run("compare", str(d / "ma.json"), str(d / "trunc.json"))
     check("truncated manifest refused", r.returncode == 2)
+
+    # --- skipped count printed beside verdict/snapshot ---
+    r = run("snapshot", "--root", str(a), "--out", str(d / "sk.json"))
+    check("snapshot skipped=2 (link+loop)", r.returncode == 0 and "skipped=2" in r.stdout)
+    r = run("compare-dir", str(a), str(b))
+    check("compare-dir skipped=2", r.returncode == 1 and "skipped=2" in r.stdout)
+    sk = d / "sk"; (sk / "emptydir").mkdir(parents=True); (sk / "f").write_text("f")
+    os.mkfifo(sk / "pipe"); os.symlink(sk / "f", sk / "lnk")
+    r = run("snapshot", "--root", str(sk), "--out", str(d / "sk2.json"))
+    check("skipped counts empty dir+pipe+link", r.returncode == 0 and "skipped=3" in r.stdout)
+
+    # --- non-UTF-8 names refuse, never false exact ---
+    na, nb = d / "na", d / "nb"; na.mkdir(); nb.mkdir()
+    (na / "ok").write_text("x"); (nb / "ok").write_text("x")
+    open(os.path.join(os.fsencode(na), b"report-\xe9.txt"), "wb").write(b"one")
+    open(os.path.join(os.fsencode(nb), b"report-\xe9.txt"), "wb").write(b"two!!")
+    r = run("compare-dir", str(na), str(nb))
+    check("non-UTF8 differing file refused rc2+stderr", r.returncode == 2 and "non-UTF-8" in r.stderr)
+    r = run("snapshot", "--root", str(na), "--out", str(d / "na.json"))
+    check("non-UTF8 snapshot refused, nothing written", r.returncode == 2 and not (d / "na.json").exists())
+    nc = d / "nc"; nc.mkdir(); (nc / "ok").write_text("x")
+    os.mkdir(os.path.join(os.fsencode(nc), b"dir-\xe9"))
+    r = run("compare-dir", str(nc), str(nb))
+    check("non-UTF8 folder only in A refused", r.returncode == 2)
+
+    # --- --report must not destroy inputs ---
+    base_bytes = (d / "ma.json").read_bytes()
+    r = run("compare", str(d / "ma.json"), str(d / "ma2.json"), "--report", str(d / "ma.json"))
+    check("report=base refused, base intact", r.returncode == 2 and (d / "ma.json").read_bytes() == base_bytes and "overwrite" in r.stderr)
+    r = run("compare", str(d / "ma.json"), str(d / "ma2.json"), "--report", str(d / "./ma2.json"))
+    check("report=cand spelling refused", r.returncode == 2)
+    victim = a / "x.bin"; victim_bytes = victim.read_bytes()
+    r = run("compare-dir", str(a), str(b), "--report", str(victim))
+    check("report inside A refused, file intact", r.returncode == 2 and victim.read_bytes() == victim_bytes)
+    r = run("compare-dir", str(a), str(b), "--report", str(a / "rep.json"))
+    r2 = run("compare-dir", str(a), str(b), "--report", str(a / "rep.json"))
+    check("report A/rep.json refused twice, not created", r.returncode == 2 and r2.returncode == 2 and not (a / "rep.json").exists())
+    r = run("compare-dir", str(a), str(b), "--report", str(b / "rep.json"))
+    check("report inside B refused", r.returncode == 2 and not (b / "rep.json").exists())
+
+    # --- --include containment / kind / duplicate spellings ---
+    root = d / "root"; root.mkdir(); outside = d / "outside"; outside.mkdir()
+    (outside / "secret").write_text("s"); (root / "a").write_text("a"); (root / "sub").mkdir()
+    os.symlink(outside, root / "d")
+    r = run("snapshot", "--root", str(root), "--out", str(d / "i1.json"), "--include", "d/secret")
+    check("include via symlinked folder escaping root refused", r.returncode == 2 and not (d / "i1.json").exists())
+    os.mkfifo(root / "pipe")
+    r = run("snapshot", "--root", str(root), "--out", str(d / "i2.json"), "--include", "pipe")
+    check("include named pipe refused", r.returncode == 2 and not (d / "i2.json").exists())
+    r = run("snapshot", "--root", str(root), "--out", str(d / "i3.json"), "--include", "a", "--include", "./a")
+    check("duplicate include ./a refused", r.returncode == 2)
+    r = run("snapshot", "--root", str(root), "--out", str(d / "i4.json"), "--include", "a", "--include", "sub/../a")
+    check("duplicate include sub/../a refused", r.returncode == 2)
+
+    # --- unknown / duplicate manifest members refuse ---
+    extra = json.loads(json.dumps(ma)); extra["extra"] = 1
+    (d / "extra.json").write_text(json.dumps(extra))
+    r = run("compare", str(d / "extra.json"), str(d / "extra.json"))
+    check("unknown top-level member refused", r.returncode == 2)
+    extra2 = json.loads(json.dumps(ma)); extra2["entries"][0]["extra"] = 1
+    (d / "extra2.json").write_text(json.dumps(extra2))
+    r = run("compare", str(d / "extra2.json"), str(d / "extra2.json"))
+    check("unknown entry member refused", r.returncode == 2)
+
+    # --- verify: delivered pair, sibling deleted ---
+    pair = d / "pair"; pair.mkdir()
+    (pair / "export.sql").write_text("SELECT 1;\n"); (pair / "delta.json").write_text("{}\n")
+    r = run("snapshot", "--root", str(pair), "--out", str(d / "pair.json"))
+    check("pair snapshot rc0", r.returncode == 0)
+    (pair / "delta.json").unlink()
+    r = run("verify", str(d / "pair.json"), "--root", str(pair), "--only", "export.sql")
+    check("verify --only export.sql rc0", r.returncode == 0 and "exact" in r.stdout)
+    r = run("verify", str(d / "pair.json"), "--root", str(pair))
+    check("verify all rc1 missing delta.json", r.returncode == 1 and "missing delta.json" in r.stdout)
+    (pair / "export.sql").write_text("SELECT 2;\n")
+    r = run("verify", str(d / "pair.json"), "--root", str(pair), "--only", "export.sql")
+    check("verify tampered rc1 changed", r.returncode == 1 and "changed export.sql" in r.stdout)
+    r = run("verify", str(d / "pair.json"), "--root", str(pair), "--only", "nope.sql")
+    check("verify --only unknown rc2", r.returncode == 2 and "not in manifest" in r.stderr)
+    r = run("verify", str(d / "extra.json"), "--root", str(pair))
+    check("verify bad manifest rc2", r.returncode == 2)
+    (pair / "export.sql").unlink(); os.symlink(outside / "secret", pair / "export.sql")
+    r = run("verify", str(d / "pair.json"), "--root", str(pair), "--only", "export.sql")
+    check("verify symlinked entry rc2", r.returncode == 2)
+
+    # --- file mutated during hashing refuses ---
+    big = d / "big"; big.mkdir(); bigf = big / "big.bin"
+    with open(bigf, "wb") as fh: fh.truncate(1 << 30)
+    def mutate():
+        time.sleep(0.3)
+        with open(bigf, "r+b") as fh: fh.write(b"X")
+    t = threading.Thread(target=mutate); t.start()
+    r = run("snapshot", "--root", str(big), "--out", str(d / "big.json"))
+    t.join()
+    check("mid-hash change refused rc2", r.returncode == 2 and "changed while hashing" in r.stderr)
+
 
 print(f"gate {passed}/{passed+failed}")
 sys.exit(1 if failed else 0)
