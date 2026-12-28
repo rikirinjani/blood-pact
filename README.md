@@ -1,18 +1,49 @@
 # blood-pact
 
-Status: v0.2.1 built and gated locally on synthetic fixtures.
+Status: v0.2.1 (Blood package `bloodpact` 0.2.1, entry
+`bloodpact.main`) gated on synthetic fixtures. Project name is
+blood-pact; the package, the built binary and the manifest
+`tool` field are all spelled `bloodpact` (no hyphen) -- that
+spelling is part of the manifest format, so consumers should
+match it exactly.
 
-Tiny local artifact-regression auditor in Blood (0.0.22). Byte-exact
-evidence: did two builds produce exactly the same output? SHA-256 here
-is regression evidence, not cryptographic attestation (Blood crypto is
-pre-alpha/unaudited). Experimental.
+Tiny standalone artifact-regression auditor in Blood (0.0.22).
+Byte-exact evidence: did two builds produce exactly the same
+output? SHA-256 here is regression evidence, not cryptographic
+attestation (Blood crypto is pre-alpha/unaudited). Experimental.
 
-This is the evidence stage of the Mask/Delta/Forge/Relay pipeline:
-Relay snapshots a staging directory holding the masked export and the
-Delta report, and strictly validates the manifest's schema, tool name
-and entries before committing the pair.
+Standalone: use it on its own, or as the evidence step in a
+pipeline -- snapshot a directory holding the outputs that are
+delivered together, then `verify`/`compare` the manifest later
+to prove the delivered files are still exactly those bytes. It
+does not know or care what produced the files.
+
+## Quickstart (synthetic example)
+
+Requires the Blood 0.0.22 toolchain on `PATH`
+(`export PATH=$HOME/.blood/toolchains/v0.0.22:$PATH` if that is
+where it is installed).
+
+    blood check . && blood test .
+    blood build . -o bloodpact
+    mkdir -p demo/sub
+    printf 'hello\n' > demo/a.txt
+    printf 'world\n' > demo/sub/b.txt
+    ./bloodpact snapshot --root demo --out baseline.json
+    ./bloodpact verify baseline.json --root demo
+    # verdict: exact exact=2 changed=0 missing=0   (exit 0)
+    printf 'changed\n' > demo/a.txt
+    ./bloodpact verify baseline.json --root demo
+    # verdict: different ... changed a.txt ...     (exit 1)
+
+The manifest is written outside the tree it describes
+(`--out` inside `--root` refuses, so a snapshot can never hash
+itself). No timestamps are recorded, so re-snapshotting an
+unchanged tree produces a byte-identical manifest.
 
 ## Usage
+
+(`bloodpact` below is `./bloodpact` if built as above.)
 
     bloodpact snapshot --root DIR --out baseline.json [--include REL]...
     bloodpact compare baseline.json candidate.json [--report result.json]
@@ -82,7 +113,7 @@ still succeeds.
 
     export PATH=$HOME/.blood/toolchains/v0.0.22:$PATH
     blood check . && blood test . && blood build . -o bloodpact
-    python3 gate.py
+    python3 gate.py   # synthetic fixtures; expects ./bloodpact built
 
 ## Verified
 
@@ -96,7 +127,7 @@ still succeeds.
   landing in a compared tree, non-UTF-8 names in walks, unknown
   manifest members, duplicate-entry / bad-digest / truncated
   manifests, a file mutated mid-hash, and `verify` on a delivered
-  pair with the sibling deleted. The v0.2.1 round adds: canonical
+  pair with the sibling deleted. v0.2.1 adds: canonical
   entry spelling (`./a.txt` vs `a.txt` identical manifests, compare
   exact; `--only` spellings; non-canonical manifest refused),
   verdict lines carrying only counted fields (exact field sets for

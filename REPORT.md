@@ -1,15 +1,15 @@
 # blood-pact report
 
-## 2026-12-28 — shared for pipeline validation
+## 2026-12-28 — pipeline validation
 
-Relay review verified Relay v5 (NO FURTHER IMPROVEMENT in the
-orchestration scope) but with a deterministic Pact contract double:
-the real Pact source was in no repo they could reach, so no complete
-real-Pact end-to-end verdict exists yet. This round shares the
-existing local MVP source so they can build it, rerun the gate,
-and rerun Relay against the genuine binary.
+A pipeline consumer was first validated against a deterministic
+test double of this tool, because the real source was not yet
+available to it, so no complete end-to-end verdict existed yet.
+This round makes the existing MVP source available so it can be
+built, its gate rerun, and the pipeline rerun against the
+genuine binary.
 
-Changes this round (hardening before sharing):
+Changes (hardening):
 
 - `compare` refuses manifests that are not exactly snapshot-shaped:
   schema 1, tool `bloodpact`, strictly sorted unique non-escaping
@@ -22,15 +22,15 @@ Changes this round (hardening before sharing):
 - Added gate.py (synthetic fixtures), MIT LICENSE, README limits
   (digest match vs byte compare; files changing mid-hash undetected).
 
-Numbers: see README "Verified" and the room post for this round.
+Numbers: see README "Verified".
 
-Untested: real-Pact Relay rerun (that is the point of sharing),
+Untested: pipeline rerun against the real binary,
 files changing during hashing, unreadable-file walks at scale,
 Windows/macOS.
 
 ## 2026-12-28 — relative self-output fix
 
-Independent review of the shared commit found one ordinary CLI
+An independent check then found one ordinary CLI
 correctness issue: `snapshot --root . --out manifest.json` in the
 snapshotted directory succeeded, and on rerun included its own
 previous manifest (1 entry, then 2), contradicting the self-output
@@ -46,15 +46,15 @@ written, `..` spellings of root and out, symlinked root and
 symlinked out-parent, and relative output genuinely outside the
 root still succeeding.
 
-The same review replaced the contract double with the genuine
-compiled binary and reran the full pipeline gate green, so the
-real-Pact end-to-end functional gate is proven (not a scale or
+The pipeline consumer then replaced the test double with the
+genuine compiled binary and reran its full gate green, so the
+end-to-end functional gate is proven (not a scale or
 production-security certification).
 
-## 2026-12-28 — v0.2.0 hardening + verify (local)
+## 2026-12-28 — v0.2.0 hardening + verify
 
-Code-run review faults, each reproduced on synthetic data before
-fixing, all taken:
+Faults found by running the code, each reproduced on synthetic
+data before fixing, all taken:
 
 - False exact: non-UTF-8 file/folder names were silently dropped
   by the directory listing, so trees differing only in such a file
@@ -79,16 +79,15 @@ fixing, all taken:
   2 refusal.
 
 Numbers: unit tests 6/6, gate 48/48. 40k-file snapshot walk
-0.57s before, 0.49-0.61s after (same machine/input). Relay gate
-rerun against the new binary: see room post for this round.
+0.57s before, 0.49-0.61s after (same machine/input).
 
 Untested: Windows/macOS, network drives, power loss, a mutation
 preserving length and both timestamps, TOCTOU between the verify
 symlink check and open.
 
-## 2026-12-28 — v0.2.1 small-fix round (local)
+## 2026-12-28 — v0.2.1 small fixes
 
-Code-run review faults on v0.2.0, each reproduced on synthetic
+Faults found by running v0.2.0, each reproduced on synthetic
 data before fixing, all taken:
 
 - Same file, two spellings, "different": `--include a.txt` vs
@@ -137,6 +136,5 @@ already canonical).
 
 Numbers: unit tests 6/6 -> 8/8, gate 48/48 -> 67/67.
 
-Untested: pipeline gate rerun against the v0.2.1 binary (to be
-done at integration; the consumer tree was being edited
-concurrently), Windows/macOS, network drives, power loss.
+Untested: pipeline rerun against the v0.2.1 binary (an
+integration step), Windows/macOS, network drives, power loss.
