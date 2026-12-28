@@ -1,6 +1,6 @@
 # blood-pact
 
-Status: v0.2.0 built and gated locally on synthetic fixtures.
+Status: v0.2.1 built and gated locally on synthetic fixtures.
 
 Tiny local artifact-regression auditor in Blood (0.0.22). Byte-exact
 evidence: did two builds produce exactly the same output? SHA-256 here
@@ -24,13 +24,26 @@ Exit codes: 0 exact, 1 different, 2 error/usage/refusal.
 Manifest (schema 1, tool `bloodpact`): deterministic sorted relative
 paths, byte lengths, streamed SHA-256 (64 KiB buffer, bounded memory).
 Symlinks, non-regular files and empty folders are skipped in walks
-and counted as `skipped=N` on the snapshot/verdict line; a directory
+and counted as `skipped=N` where a walk happened (snapshot and
+`compare-dir` verdict lines); `compare` walks nothing and prints no
+`skipped=` field, and `verify` prints neither `new=` nor `skipped=`
+— a verdict line only carries counts that were actually counted.
+A directory
 containing a non-UTF-8 name refuses the whole walk (exit 2) rather
 than silently omitting that entry. A file whose length or timestamps
 change while it is being hashed refuses. `--include` paths must stay
 inside the root after canonical resolution (a symlinked folder
 component cannot escape it), must name a regular file, and duplicate
 includes under any spelling (`a`, `./a`, `sub/../a`) are refused.
+Entry paths are recorded in canonical spelling: `--include ./a.txt`,
+`sub//b`, `sub/./b` and `a.txt/` all record `a.txt` / `sub/b`, so
+snapshotting the same file under two spellings yields identical
+manifests; `--only` accepts the same spellings, and a manifest
+carrying a non-canonical entry path (`./a`) is refused as not
+snapshot-shaped. Paths printed to stdout/stderr that contain
+control characters (newline, escape, ...) print as a JSON string,
+so a crafted filename cannot forge a second `verdict:` line or
+send escape bytes to the terminal.
 Files are opened no-follow, and writing the manifest inside
 the tree it describes is refused — root and destination parent are
 canonicalized (cwd, `.`/`..`, symlinked directory components) before
@@ -55,7 +68,15 @@ refusal (bad manifest, `--only` naming an entry not in the
 manifest, entry path escaping the root, symlinked entry). This
 covers a delivered pair whose sibling file was deleted after the
 run: `verify evidence.json --root DIR --only export.sql` still
-proves the remaining file.
+proves the remaining file. An entry that cannot be looked at
+(unreadable parent folder, I/O error) refuses with exit 2 and the
+path — only a genuinely absent entry (not found, or a parent
+component that is a file) counts as `missing`. Verifying an
+empty manifest refuses with exit 2 ("nothing to check"): it
+would prove nothing about any folder, so an exact verdict would
+certify a snapshot of the wrong tree. Comparing two empty
+manifests stays exact (exit 0); snapshotting an empty folder
+still succeeds.
 
 ## Build / test
 
@@ -65,7 +86,7 @@ proves the remaining file.
 
 ## Verified
 
-- Unit tests pass (6/6); gate.py (48/48) covers snapshot determinism,
+- Unit tests pass (8/8); gate.py (67/67) covers snapshot determinism,
   digest parity with hashlib, symlink/loop skipping with skipped
   counts, exact/changed/missing/new classification with first-diff
   offset, and refusal of escaping or duplicate includes (including
@@ -75,7 +96,16 @@ proves the remaining file.
   landing in a compared tree, non-UTF-8 names in walks, unknown
   manifest members, duplicate-entry / bad-digest / truncated
   manifests, a file mutated mid-hash, and `verify` on a delivered
-  pair with the sibling deleted.
+  pair with the sibling deleted. The v0.2.1 round adds: canonical
+  entry spelling (`./a.txt` vs `a.txt` identical manifests, compare
+  exact; `--only` spellings; non-canonical manifest refused),
+  verdict lines carrying only counted fields (exact field sets for
+  compare / compare-dir / verify), verify on an unreadable folder
+  refusing exit 2 instead of reporting the file missing (run as an
+  unprivileged user; parent-is-a-file still counts as missing),
+  control-character filenames escaped on stdout and stderr with no
+  forged verdict line, and empty-manifest verify refusing while
+  empty-vs-empty compare stays exact.
 - Earlier scale checks (2026-12-27): hash matches `sha256sum` (small
   binary with NULs, empty file, 1 GiB sparse); 2.2 GiB sparse pair,
   1-byte diff at offset 2,200,000,000 found exactly (6.9s); 1 GiB

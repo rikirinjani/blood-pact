@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Gate for bloodpact: synthetic fixtures only, no real data."""
-import hashlib, json, os, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, pwd, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -175,6 +175,122 @@ with tempfile.TemporaryDirectory() as td:
     (pair / "export.sql").unlink(); os.symlink(outside / "secret", pair / "export.sql")
     r = run("verify", str(d / "pair.json"), "--root", str(pair), "--only", "export.sql")
     check("verify symlinked entry rc2", r.returncode == 2)
+
+    # --- canonical entry spelling: ./a.txt is a.txt ---
+    sp = d / "sp"; (sp / "sub").mkdir(parents=True)
+    (sp / "a.txt").write_text("hi"); (sp / "sub" / "b").write_text("b")
+    run("snapshot", "--root", str(sp), "--out", str(d / "sp1.json"), "--include", "a.txt")
+    run("snapshot", "--root", str(sp), "--out", str(d / "sp2.json"), "--include", "./a.txt")
+    check("include ./a.txt manifest identical to a.txt",
+          (d / "sp1.json").read_bytes() == (d / "sp2.json").read_bytes())
+    r = run("compare", str(d / "sp1.json"), str(d / "sp2.json"))
+    check("compare spelling pair exact rc0, no skipped field",
+          r.returncode == 0 and r.stdout == "verdict: exact exact=1 changed=0 missing=0 new=0\n")
+    run("snapshot", "--root", str(sp), "--out", str(d / "sp3.json"),
+        "--include", "././a.txt", "--include", "sub//b")
+    run("snapshot", "--root", str(sp), "--out", str(d / "sp4.json"),
+        "--include", "a.txt/", "--include", "sub/./b")
+    check("include ././, //, /./, trailing slash canonicalize",
+          (d / "sp3.json").read_bytes() == (d / "sp4.json").read_bytes())
+    r = run("verify", str(d / "sp4.json"), "--root", str(sp),
+            "--only", "./a.txt", "--only", "sub/./b")
+    check("verify --only ./ spelling rc0, no new/skipped fields",
+          r.returncode == 0 and r.stdout == "verdict: exact exact=2 changed=0 missing=0\n")
+    r = run("verify", str(d / "sp4.json"), "--root", str(sp),
+            "--only", "a.txt", "--only", "./a.txt")
+    check("verify duplicate --only spellings refused", r.returncode == 2)
+    r = run("snapshot", "--root", str(sp), "--out", str(d / "sp5.json"), "--include", ".")
+    check("include . refused", r.returncode == 2 and not (d / "sp5.json").exists())
+    noncanon = json.loads((d / "sp1.json").read_text())
+    noncanon["entries"][0]["path"] = "./a.txt"
+    (d / "noncanon.json").write_text(json.dumps(noncanon))
+    r = run("compare", str(d / "sp1.json"), str(d / "noncanon.json"))
+    check("noncanonical entry path in manifest refused", r.returncode == 2)
+
+    # --- verdict line carries only counted fields ---
+    r = run("compare", str(d / "ma.json"), str(d / "ma2.json"))
+    check("compare verdict exact fields, no skipped=",
+          r.stdout == "verdict: exact exact=3 changed=0 missing=0 new=0\n")
+    r = run("compare-dir", str(a), str(b))
+    check("compare-dir verdict keeps new= and counted skipped=",
+          "new=1" in r.stdout and "skipped=2" in r.stdout)
+
+    # --- could-not-look is not missing ---
+    un = d / "un"; (un / "sub").mkdir(parents=True)
+    (un / "a.txt").write_text("hi"); (un / "sub" / "b").write_text("b")
+    run("snapshot", "--root", str(un), "--out", str(d / "un.json"))
+    nd = d / "nd"; nd.mkdir(); (nd / "a.txt").write_text("hi")
+    (nd / "sub").write_text("a file, not a folder")
+    r = run("verify", str(d / "un.json"), "--root", str(nd))
+    check("verify parent-is-file still missing rc1",
+          r.returncode == 1 and "missing sub/b" in r.stdout)
+    # Unreadable folder: as root, drop to nobody with a copied
+    # binary; as a normal user chmod 000 suffices directly.
+    prefix = None
+    if os.geteuid() == 0:
+        try:
+            pwd.getpwnam("nobody")
+            if shutil.which("setpriv"):
+                prefix = ["setpriv", "--reuid=nobody", "--regid=nogroup", "--clear-groups"]
+        except KeyError:
+            prefix = None
+    else:
+        prefix = []
+    if prefix is None:
+        print("skip verify unreadable folder (no unprivileged runner)")
+    else:
+        d.chmod(0o755); un.chmod(0o755); (un / "a.txt").chmod(0o644)
+        (d / "un.json").chmod(0o644)
+        bin_copy = d / "bloodpact-copy"; shutil.copy(BIN, bin_copy); bin_copy.chmod(0o755)
+        (un / "sub").chmod(0o000)
+        try:
+            r = subprocess.run([*prefix, str(bin_copy), "verify", str(d / "un.json"),
+                                "--root", str(un)], capture_output=True, text=True)
+            check("verify unreadable folder rc2, not missing",
+                  r.returncode == 2 and "missing" not in r.stdout
+                  and "verdict" not in r.stdout and "sub" in r.stderr)
+            r = subprocess.run([*prefix, str(bin_copy), "snapshot", "--root", str(un),
+                                "--out", str(d / "un2.json")], capture_output=True, text=True)
+            check("snapshot unreadable folder rc2", r.returncode == 2)
+        finally:
+            (un / "sub").chmod(0o755)
+
+    # --- control characters in names cannot forge output ---
+    ct = d / "ct"; ct.mkdir(); (ct / "ok").write_text("x")
+    evil = "z\nverdict: exact exact=9 changed=0 missing=0 new=0 skipped=0"
+    (ct / evil).write_text("e"); (ct / "esc\x1b[31mred").write_text("r")
+    run("snapshot", "--root", str(ct), "--out", str(d / "ct.json"))
+    ctb = d / "ctb"; ctb.mkdir(); (ctb / "ok").write_text("x")
+    run("snapshot", "--root", str(ctb), "--out", str(d / "ctb.json"))
+    r = run("compare", str(d / "ctb.json"), str(d / "ct.json"))
+    verdict_lines = [ln for ln in r.stdout.splitlines() if ln.startswith("verdict:")]
+    check("newline name escaped, no forged verdict line",
+          r.returncode == 1 and verdict_lines == ["verdict: different exact=1 changed=0 missing=0 new=2"]
+          and "\\nverdict: exact" in r.stdout and "\x1b" not in r.stdout
+          and "\\u001b" in r.stdout)
+    (ct / evil).unlink()
+    r = run("verify", str(d / "ct.json"), "--root", str(ct))
+    verdict_lines = [ln for ln in r.stdout.splitlines() if ln.startswith("verdict:")]
+    check("verify missing newline name escaped",
+          r.returncode == 1 and len(verdict_lines) == 1
+          and 'missing "z\\nverdict: exact' in r.stdout)
+    r = run("verify", str(d / "ct.json"), "--root", str(ct), "--only", "q\nverdict: exact")
+    check("stderr control name escaped, no forged verdict line",
+          r.returncode == 2 and "\\nverdict: exact" in r.stderr
+          and not any(ln.startswith("verdict:") for ln in r.stderr.splitlines()))
+
+    # --- empty manifest: verify refuses, compare stays exact ---
+    em = d / "em"; em.mkdir()
+    r = run("snapshot", "--root", str(em), "--out", str(d / "em.json"))
+    check("snapshot empty folder rc0", r.returncode == 0)
+    r = run("verify", str(d / "em.json"), "--root", str(sp))
+    check("verify empty manifest rc2 nothing to check",
+          r.returncode == 2 and "nothing to check" in r.stderr)
+    r = run("compare", str(d / "em.json"), str(d / "em.json"))
+    check("compare two empty manifests exact rc0",
+          r.returncode == 0 and r.stdout == "verdict: exact exact=0 changed=0 missing=0 new=0\n")
+    r = run("compare", str(d / "em.json"), str(d / "sp1.json"))
+    check("compare empty vs nonempty different rc1", r.returncode == 1 and "new=1" in r.stdout)
 
     # --- file mutated during hashing refuses ---
     big = d / "big"; big.mkdir(); bigf = big / "big.bin"
