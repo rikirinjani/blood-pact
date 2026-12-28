@@ -27,3 +27,26 @@ Numbers: see README "Verified" and the room post for this round.
 Untested: real-Pact Relay rerun (that is the point of sharing),
 files changing during hashing, unreadable-file walks at scale,
 Windows/macOS.
+
+## 2026-12-28 — relative self-output fix
+
+Independent review of the shared commit found one ordinary CLI
+correctness issue: `snapshot --root . --out manifest.json` in the
+snapshotted directory succeeded, and on rerun included its own
+previous manifest (1 entry, then 2), contradicting the self-output
+refusal — the old check was a lexical prefix test that relative
+spellings slipped past. Reproduced on a synthetic one-file directory
+before fixing.
+
+Fix: canonicalize root and destination parent before containment —
+make absolute via cwd, expand symlinked directory components, apply
+`..` only after expansion; unresolvable paths refuse closed. Gate
+now also covers root=`.` relative out refused twice with nothing
+written, `..` spellings of root and out, symlinked root and
+symlinked out-parent, and relative output genuinely outside the
+root still succeeding.
+
+The same review replaced the contract double with the genuine
+compiled binary and reran the full pipeline gate green, so the
+real-Pact end-to-end functional gate is proven (not a scale or
+production-security certification).

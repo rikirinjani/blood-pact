@@ -190,6 +190,131 @@ pub fn print_report(r: Report) needs { std.sys.Stdio } fails { std.sys.IoError }
     for p in r.new { std.sys.Stdio.write_out("new $p\n")? }
 }
 
+// ---------- canonical paths (self-output refusal) ----------
+
+pub fn split_slash(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == 47 {
+            out.push(s[start .. i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start .. s.len()].clone())
+    out
+}
+
+pub fn parent_dir(path: str) -> str {
+    let slash: i64 = -1
+    for i in 0..path.len() {
+        if path.byte(i) == 47 { slash = i.to_i64() }
+    }
+    if slash < 0 { return "." }
+    if slash == 0 { return "/" }
+    path[0 .. slash.to_u64()].clone()
+}
+
+pub fn base_name(path: str) -> str {
+    let slash: i64 = -1
+    for i in 0..path.len() {
+        if path.byte(i) == 47 { slash = i.to_i64() }
+    }
+    if slash < 0 { return path.clone() }
+    path[slash.to_u64() + 1 .. path.len()].clone()
+}
+
+pub fn lstat_opt(path: str) -> (bool, std.sys.Stat) needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.lstat(path.clone())? }
+             catch { std.sys.IoError { .. } => {
+                 return (false, std.sys.Stat {
+                     kind: std.sys.FileKind.Other, len: 0,
+                     modified: std.time.Timestamp { ns: 0 }, inode: 0 })
+             } }
+    (true, st)
+}
+
+// Canonicalize a directory path: make it absolute (cwd via
+// Fs.resolve(".")), then walk components expanding every
+// symlinked component with read_link and applying ".." only
+// after expansion, so "linkdir/../x" resolves against the
+// link target, not the lexical parent. Components that do
+// not exist are kept lexically. Returns "" on a symlink
+// loop (over 40 expansions) or unreadable link.
+pub fn canonical_dir(path: str) -> str needs { std.sys.Fs } {
+    let abs = path.clone()
+    if !abs.starts_with("/") {
+        let cwd = try { std.sys.Fs.resolve(".")? }
+                  catch { std.sys.IoError { .. } => return "" }
+        abs = if cwd == "/" { "/$abs" } else { "$cwd/$abs" }
+    }
+    let queue = split_slash(abs)
+    let resolved: Vec<str> = []
+    let qi: u64 = 0
+    let expansions: u64 = 0
+    loop {
+        if qi >= queue.len() { break }
+        let comp = queue[qi].clone()
+        qi = qi + 1
+        if comp == "" || comp == "." { continue }
+        if comp == ".." {
+            if resolved.len() > 0 { resolved.truncate(resolved.len() - 1) }
+            continue
+        }
+        resolved.push(comp)
+        let prefix = "/${std.text.join(resolved, "/")}"
+        let (exists, st) = lstat_opt(prefix)
+        if exists && st.kind == std.sys.FileKind.Symlink {
+            let target = try { std.sys.Fs.read_link(prefix.clone())? }
+                         catch { std.sys.IoError { .. } => return "" }
+            expansions = expansions + 1
+            if expansions > 40 { return "" }
+            resolved.truncate(resolved.len() - 1)
+            if target.starts_with("/") { resolved.truncate(0) }
+            let rest: Vec<str> = []
+            for i in qi .. queue.len() { rest.push(queue[i].clone()) }
+            queue = split_slash(target)
+            for i in 0 .. rest.len() { queue.push(rest[i].clone()) }
+            qi = 0
+        }
+    }
+    "/${std.text.join(resolved, "/")}"
+}
+
+// Canonical identity of a file path: canonicalize the parent
+// directory and append the basename unchanged. A path ending
+// in "." or ".." names a directory and canonicalizes as one.
+// Returns "" when the parent cannot be resolved.
+pub fn canonical_path(path: str) -> str needs { std.sys.Fs } {
+    let p = path.clone()
+    loop {
+        if !(p.len() > 1 && p.byte(p.len() - 1) == 47) { break }
+        p = p[0 .. p.len() - 1].clone()
+    }
+    if p == "/" { return "/" }
+    let base = base_name(p)
+    if base == "." || base == ".." || base == "" { return canonical_dir(p) }
+    let parent = canonical_dir(parent_dir(p))
+    if parent == "" { return "" }
+    if parent == "/" { return "/$base" }
+    "$parent/$base"
+}
+
+// True when the manifest destination would land inside (or
+// on) the tree being snapshotted, comparing canonical root
+// against canonical destination parent + basename, so
+// relative roots/outputs, "." / ".." spellings and symlinked
+// directory components cannot slip past. Unresolvable paths
+// refuse (closed).
+pub fn out_inside_root(root: str, out: str) -> bool needs { std.sys.Fs } {
+    let croot = canonical_dir(root)
+    let cout = canonical_path(out)
+    if croot == "" || cout == "" { return true }
+    if cout == croot { return true }
+    if croot == "/" { return cout.starts_with("/") }
+    cout.starts_with("$croot/")
+}
+
 pub fn usage() -> u8 needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out("usage:\n  bloodpact snapshot --root DIR --out FILE [--include REL]...\n  bloodpact compare BASE.json CAND.json [--report FILE]\n  bloodpact compare-dir A B [--report FILE]\n")?; true } catch { std.sys.IoError { .. } => false }
     2
@@ -215,8 +340,11 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             // Refuse writing the manifest inside the tree it
             // describes: it would hash its own previous contents
             // (or miss itself) and certify a false snapshot.
-            let rroot = if root.ends_with("/") { root[0 .. root.len() - 1].clone() } else { root.clone() }
-            if out == rroot || out.starts_with("$rroot/") { return usage() }
+            // Root and destination parent are canonicalized
+            // first, so root="." with a relative --out in the
+            // same directory refuses on the first run and on
+            // every rerun, as do ".." and symlinked spellings.
+            if out_inside_root(root, out) { return usage() }
             let m = snapshot(root, includes)?
             std.sys.write_text(out, "${std.json.encode(m)}\n")?
             std.sys.Stdio.write_out("snapshot ${m.entries.len()} files -> $out\n")?

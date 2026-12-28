@@ -23,7 +23,11 @@ paths, byte lengths, streamed SHA-256 (64 KiB buffer, bounded memory).
 Symlinks and non-regular files are skipped in walks; `--include` paths
 escaping the root (`..`, absolute) are rejected, duplicate includes are
 refused, files are opened no-follow, and writing the manifest inside
-the tree it describes is refused. `compare` classifies
+the tree it describes is refused — root and destination parent are
+canonicalized (cwd, `.`/`..`, symlinked directory components) before
+the containment check, so `--root . --out manifest.json` refuses on
+the first run and every rerun instead of hashing its own previous
+manifest. `compare` classifies
 exact/changed/missing/new and refuses (exit 2) any manifest that is
 not exactly the shape `snapshot` emits — wrong schema/tool, unsorted
 or duplicate paths, escaping paths, or a digest that is not 64 hex —
@@ -42,8 +46,9 @@ file. No timestamps in manifests or reports.
 - Unit tests pass; gate.py covers snapshot determinism, digest parity
   with hashlib, symlink/loop skipping, exact/changed/missing/new
   classification with first-diff offset, and refusal of escaping or
-  duplicate includes, self-output, and duplicate-entry / bad-digest /
-  truncated manifests.
+  duplicate includes, self-output (absolute, relative, `..` and
+  symlinked spellings; relative output outside the root still works),
+  and duplicate-entry / bad-digest / truncated manifests.
 - Earlier scale checks (2026-12-27): hash matches `sha256sum` (small
   binary with NULs, empty file, 1 GiB sparse); 2.2 GiB sparse pair,
   1-byte diff at offset 2,200,000,000 found exactly (6.9s); 1 GiB

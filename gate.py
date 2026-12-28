@@ -12,8 +12,8 @@ def check(name, cond):
     if cond: passed += 1; print(f"ok {name}")
     else: failed += 1; print(f"FAIL {name}")
 
-def run(*args):
-    return subprocess.run([str(BIN), *args], capture_output=True, text=True)
+def run(*args, cwd=None):
+    return subprocess.run([str(BIN), *args], capture_output=True, text=True, cwd=cwd)
 
 with tempfile.TemporaryDirectory() as td:
     d = Path(td)
@@ -58,6 +58,27 @@ with tempfile.TemporaryDirectory() as td:
     check("duplicate include refused", r.returncode == 2)
     r = run("snapshot", "--root", str(a), "--out", str(a / "self.json"))
     check("manifest inside root refused", r.returncode == 2 and not (a / "self.json").exists())
+
+    # Relative root/output spellings of the same self-output:
+    # refused on first run and rerun, nothing written.
+    rel = d / "rel"; rel.mkdir(); (rel / "one.txt").write_text("x")
+    r1 = run("snapshot", "--root", ".", "--out", "manifest.json", cwd=rel)
+    r2 = run("snapshot", "--root", ".", "--out", "manifest.json", cwd=rel)
+    check("root=. relative out refused twice", r1.returncode == 2 and r2.returncode == 2 and not (rel / "manifest.json").exists())
+    r = run("snapshot", "--root", "./rel/../rel", "--out", "rel/manifest.json", cwd=d)
+    check("dotdot root spelling refused", r.returncode == 2 and not (rel / "manifest.json").exists())
+    r = run("snapshot", "--root", "rel", "--out", "./rel/sub/../manifest.json", cwd=d)
+    check("dotdot out spelling refused", r.returncode == 2 and not (rel / "manifest.json").exists())
+    os.symlink(rel, d / "rellink")
+    r = run("snapshot", "--root", "rellink", "--out", "rel/manifest.json", cwd=d)
+    check("symlinked root refused", r.returncode == 2 and not (rel / "manifest.json").exists())
+    r = run("snapshot", "--root", "rel", "--out", "rellink/manifest.json", cwd=d)
+    check("symlinked out parent refused", r.returncode == 2 and not (rel / "manifest.json").exists())
+    # Relative paths that genuinely leave the tree still work.
+    r = run("snapshot", "--root", ".", "--out", "../rel-out.json", cwd=rel)
+    check("relative out outside root ok", r.returncode == 0 and (d / "rel-out.json").exists())
+    r = run("snapshot", "--root", "rel", "--out", "rel2.json", cwd=d)
+    check("relative root, sibling out ok", r.returncode == 0 and (d / "rel2.json").exists())
 
     hostile = dict(ma); hostile["entries"] = ma["entries"] + ma["entries"][:1]
     (d / "hostile.json").write_text(json.dumps(hostile))
