@@ -1,0 +1,1 @@
+Package { name: "bloodpact", entry: "bloodpact.main" }
